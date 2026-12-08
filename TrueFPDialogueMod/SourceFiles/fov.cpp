@@ -18,6 +18,7 @@ volatile LONG g_fovRestoreCalls = 0;
 
 static bool fov_lookup_iface(uintptr_t &iface, uintptr_t &vt)
 {
+    if (!g_addr.fovProvider) return false;
     uintptr_t provider = 0, pvt = 0, lookupPtr = 0;
     __try {
         provider = *(uintptr_t *)(g_addr.fovProvider);

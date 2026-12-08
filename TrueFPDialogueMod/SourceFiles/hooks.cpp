@@ -24,6 +24,11 @@ void install_barber_native_hooks()
     uintptr_t createCave = g_addr.barberCreateCave;
     uintptr_t destroyCave = g_addr.barberDestroyCave;
 
+    if (!createHook || !destroyHook || !createCave || !destroyCave) {
+        logf_("barber unresolved; service exception disabled\n");
+        return;
+    }
+
     if (memcmp((void *)createHook, createExpected, sizeof(createExpected)) != 0 ||
         memcmp((void *)destroyHook, destroyExpected, sizeof(destroyExpected)) != 0) {
         logf_("barber native prologue mismatch; service exception disabled\n");
@@ -79,10 +84,10 @@ void install_barber_native_hooks()
 
     logf_("barber native detours installed create=%llx/%llx (%d bytes) "
           "destroy=%llx/%llx (%d bytes)\n",
-          (unsigned long long)0x11be584,
-          (unsigned long long)0x76960, (int)usedCreate,
-          (unsigned long long)0x11bedd4,
-          (unsigned long long)0x7945c, (int)usedDestroy);
+          (unsigned long long)createHook,
+          (unsigned long long)createCave, (int)usedCreate,
+          (unsigned long long)destroyHook,
+          (unsigned long long)destroyCave, (int)usedDestroy);
 }
 
 void install_commit_hook()
@@ -90,31 +95,26 @@ void install_commit_hook()
     uintptr_t branch = g_addr.selectorCommit;
     uintptr_t cave = g_addr.codeCave;
 
-    const unsigned char expected[6] = { 0x0F, 0x85, 0xB0, 0xC0, 0x86, 0x00 };
-    if (memcmp((void *)branch, expected, sizeof(expected)) != 0) {
+    if (!branch || !cave || !g_addr.commitTail || !g_addr.noChange) {
+        logf_("selector unresolved; hook skipped\n");
+        return;
+    }
+
+    // Only the opcode is fixed; the displacement was decoded at resolve time.
+    if (*(unsigned char *)branch != 0x0F ||
+        *(unsigned char *)(branch + 1) != 0x85) {
         logf_("selector branch does not match; hook skipped\n");
         return;
     }
 
-    DWORD old1, old2;
-    if (!VirtualProtect((void *)cave, 0x88, PAGE_EXECUTE_READWRITE, &old1)) {
-        logf_("cave protect failed\n");
-        return;
-    }
-    if (!VirtualProtect((void *)branch, 6, PAGE_EXECUTE_READWRITE, &old2)) {
-        VirtualProtect((void *)cave, 0x88, old1, &old1);
-        return;
-    }
+    size_t used = stage_and_commit_cave(cave, 0x88, build_cave, "selector-commit");
+    if (!used) return;
 
-    CaveWriter w(cave);
-    size_t used = build_cave(w);
-    if (used > 0x88) {
-        logf_("cave overflow used=%d\n", (int)used);
-        VirtualProtect((void *)cave, 0x88, old1, &old1);
-        VirtualProtect((void *)branch, 6, old2, &old2);
+    DWORD oldBranch = 0;
+    if (!VirtualProtect((void *)branch, 6, PAGE_EXECUTE_READWRITE, &oldBranch)) {
+        logf_("selector branch protect failed err=%lu; hook skipped\n", GetLastError());
         return;
     }
-    for (size_t i = used; i < 0x88; ++i) w.p[i] = 0xCC;
 
     unsigned char patch[6];
     patch[0] = 0xE9;
@@ -122,13 +122,12 @@ void install_commit_hook()
     patch[5] = 0x90;
     memcpy((void *)branch, patch, sizeof(patch));
 
-    FlushInstructionCache(GetCurrentProcess(), (void *)cave, used);
     FlushInstructionCache(GetCurrentProcess(), (void *)branch, sizeof(patch));
-    VirtualProtect((void *)cave, 0x88, old1, &old1);
-    VirtualProtect((void *)branch, 6, old2, &old2);
+    VirtualProtect((void *)branch, 6, oldBranch, &oldBranch);
 
     InterlockedExchange(&g_hookInstalled, 1);
-    logf_("selector commit hook installed (%d cave bytes)\n", (int)used);
+    logf_("selector commit hook installed branch=0x%llx cave=0x%llx (%d cave bytes)\n",
+          (unsigned long long)branch, (unsigned long long)cave, (int)used);
 }
 
 bool ratio_gate_active()
@@ -141,16 +140,14 @@ bool ratio_gate_active()
         return false;
     }
 
-    // Either the game-thread selector cave or the worker hint must confirm an
-    // ordinary dialogue.  The live guard re-check below still protects
-    // authored cutscenes and the barber service.
+    // Selector cave or worker hint must confirm dialogue; the guard re-check
+    // below still protects cutscenes and the barber service.
     if (g_guardState != 1 && g_dialogueHint != 1) return false;
     return memory_only_guards_clear();
 }
 
-// Runs on the game thread from the RatioStrips setter trampoline.
-// Captures the UI object/argument needed for a live re-apply and returns the
-// visibility byte the setter should commit.
+// Called from the RatioStrips setter trampoline. Saves the UI object for
+// re-apply; returns the visibility byte to commit.
 extern "C" unsigned char ratio_filter(void *ui, const char *name, int arg,
                                       unsigned char visible)
 {
@@ -182,6 +179,11 @@ void install_ratio_guard()
     uintptr_t hook = g_addr.ratioSetter;
     uintptr_t cave = g_addr.ratioCave;
 
+    if (!hook || !cave) {
+        logf_("RatioStrips unresolved; skipped\n");
+        return;
+    }
+
     if (memcmp((void *)hook, expected, sizeof(expected)) != 0) {
         logf_("RatioStrips setter mismatch; skipped\n");
         return;
@@ -194,10 +196,8 @@ void install_ratio_guard()
         }
     }
 
-    // Trampoline: preserve the setter arguments, let ratio_filter decide the
-    // visibility byte, then reproduce the overwritten instruction and return
-    // to the setter body.  Calling C allows the filter to re-read live state
-    // and to publish the UI object used for real-time re-apply.
+    // Save setter args, call ratio_filter, reproduce the overwritten store,
+    // return to the setter body.
     unsigned char code[0x40];
     size_t n = 0;
     auto b = [&](unsigned char x) { code[n++] = x; };
@@ -254,18 +254,22 @@ void install_ratio_guard()
 
     g_ratioHits = 0;
     g_ratioForced = 0;
-    logf_("RatioStrips dialogue gate installed 55578c->a8021 (%d cave bytes)\n",
-          (int)n);
+    logf_("RatioStrips dialogue gate installed hook=0x%llx cave=0x%llx (%d cave bytes)\n",
+          (unsigned long long)hook, (unsigned long long)cave, (int)n);
 }
 
 void install_fov_tick_hook()
 {
-    const unsigned char expected[8] = {
-        0xF3, 0x0F, 0x10, 0x1D, 0xA1, 0x1E, 0x04, 0x02
-    };
+    static const unsigned char expected[4] = { 0xF3, 0x0F, 0x10, 0x1D };
     uintptr_t hook = g_addr.fovTickHook;
     uintptr_t cave = g_addr.fovTickCave;
 
+    if (!hook || !cave || !g_addr.fovTickReturn || !g_addr.fovTickTarget) {
+        logf_("global-FOV tick unresolved; skipped\n");
+        return;
+    }
+
+    // Displacement (bytes 4..7) is build-specific; the replay target stays 0x5E6780.
     if (memcmp((void *)hook, expected, sizeof(expected)) != 0) {
         logf_("global-FOV tick hook bytes mismatch; skipped\n");
         return;
@@ -294,28 +298,22 @@ void install_fov_tick_hook()
     FlushInstructionCache(GetCurrentProcess(), (void *)hook, sizeof(patch));
     VirtualProtect((void *)hook, 5, oldHook, &oldHook);
 
-    logf_("global cl_fov tick installed 3e48d7->69605 (%d cave bytes)\n",
-          (int)used);
+    logf_("global cl_fov tick installed hook=0x%llx cave=0x%llx (%d cave bytes)\n",
+          (unsigned long long)hook, (unsigned long long)cave, (int)used);
 }
 
 void install_blur_guard_patch()
 {
     static const unsigned char expected[5] = { 0x74, 0x0A, 0xF3, 0x0F, 0x10 };
-    static const unsigned char patch[5]    = { 0xE9, 0x0D, 0x93, 0x0B, 0xFF };
-    unsigned char guardCode[40] = {
-        0x48, 0xB8, 0, 0, 0, 0, 0, 0, 0, 0,
-        0x80, 0x38, 0x00,
-        0x75, 0x11,
-        0x84, 0xD2,
-        0x74, 0x0D,
-        0xF3, 0x0F, 0x10, 0x15, 0x3D, 0x95, 0x39, 0x02,
-        0xE9, 0xDD, 0x6C, 0xF4, 0x00,
-        0x0F, 0x57, 0xD2,
-        0xE9, 0xD5, 0x6C, 0xF4, 0x00
-    };
-
     uintptr_t branch = g_addr.dofGate;
     uintptr_t cave = g_addr.blurCave;
+    uintptr_t one = g_addr.blurOne;
+    uintptr_t dest = g_addr.dofReturn;
+
+    if (!branch || !cave || !one || !dest) {
+        logf_("blur guard unresolved; skipped\n");
+        return;
+    }
 
     if (memcmp((void *)branch, expected, sizeof(expected)) != 0) {
         logf_("blur guard branch mismatch; skipped\n");
@@ -329,10 +327,37 @@ void install_blur_guard_patch()
         }
     }
 
+    // Layout (40 bytes):
+    //   mov rax, &g_blurFlag
+    //   cmp byte [rax], 0 ; jne zero
+    //   test dl, dl       ; je  zero
+    //   movss xmm2, [1.0f]; jmp return
+    // zero: xorps xmm2, xmm2; jmp return
+    unsigned char guardCode[40] = {
+        0x48, 0xB8, 0, 0, 0, 0, 0, 0, 0, 0,
+        0x80, 0x38, 0x00,
+        0x75, 0x11,
+        0x84, 0xD2,
+        0x74, 0x0D,
+        0xF3, 0x0F, 0x10, 0x15, 0, 0, 0, 0,
+        0xE9, 0, 0, 0, 0,
+        0x0F, 0x57, 0xD2,
+        0xE9, 0, 0, 0, 0
+    };
+
     uintptr_t flagAddr = (uintptr_t)&g_blurFlag;
     memcpy(guardCode + 2, &flagAddr, sizeof(flagAddr));
+    int32_t oneDisp = (int32_t)((int64_t)one - (int64_t)(cave + 27));
+    memcpy(guardCode + 23, &oneDisp, 4);
+    int32_t jmp1 = (int32_t)((int64_t)dest - (int64_t)(cave + 32));
+    memcpy(guardCode + 28, &jmp1, 4);
+    int32_t jmp2 = (int32_t)((int64_t)dest - (int64_t)(cave + 40));
+    memcpy(guardCode + 36, &jmp2, 4);
 
-    DWORD oldCave, oldBranch;
+    unsigned char patch[5] = { 0xE9, 0, 0, 0, 0 };
+    *(int32_t *)(patch + 1) = (int32_t)((int64_t)cave - (int64_t)(branch + 5));
+
+    DWORD oldCave = 0, oldBranch = 0;
     if (!VirtualProtect((void *)cave, 0x88, PAGE_EXECUTE_READWRITE, &oldCave)) {
         logf_("blur guard cave protect failed err=%lu\n", GetLastError());
         return;
@@ -353,5 +378,7 @@ void install_blur_guard_patch()
     FlushInstructionCache(GetCurrentProcess(), (void *)branch, sizeof(patch));
     VirtualProtect((void *)branch, sizeof(patch), oldBranch, &oldBranch);
 
-    logf_("blur strict guard installed fd3f66->8d278 plugin-flag\n");
+    logf_("blur strict guard installed branch=0x%llx cave=0x%llx one=0x%llx return=0x%llx\n",
+          (unsigned long long)branch, (unsigned long long)cave,
+          (unsigned long long)one, (unsigned long long)dest);
 }

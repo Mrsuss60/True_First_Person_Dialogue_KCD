@@ -38,11 +38,11 @@ DWORD WINAPI worker(LPVOID)
     resolve_addresses(base);
     g_fpVt = g_addr.cameraFpVt;
 
-    install_barber_native_hooks();
-    install_commit_hook();
-    install_blur_guard_patch();
-    install_ratio_guard();
-    install_fov_tick_hook();
+    if (g_resolve.barber)   install_barber_native_hooks();
+    if (g_resolve.selector) install_commit_hook();
+    if (g_resolve.blur)     install_blur_guard_patch();
+    if (g_resolve.ratio)    install_ratio_guard();
+    if (g_resolve.fovTick)  install_fov_tick_hook();
 
     LoadConfig();
     logf_("dialogue FOV offset loaded %.4f deg\n", (float)g_fovOffsetDeg);

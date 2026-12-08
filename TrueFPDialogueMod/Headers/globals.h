@@ -5,6 +5,24 @@
 #include <stdint.h>
 #include <stddef.h>
 
+// Per-feature resolution state; installers only run when their group resolved.
+struct ResolveStatus {
+    bool camera;
+    bool guard;
+    bool inventory;
+    bool selectorSite;
+    bool blurSite;
+    bool ratioSite;
+    bool fovProvider;
+    bool fovTickSite;
+    bool barberSite;
+    bool selector;
+    bool blur;
+    bool ratio;
+    bool fovTick;
+    bool barber;
+};
+
 struct AddressTable {
     uintptr_t base;
     uintptr_t cameraMgrVt;
@@ -39,6 +57,7 @@ struct AddressTable {
 
 extern uintptr_t g_base;
 extern AddressTable g_addr;
+extern ResolveStatus g_resolve;
 
 extern uintptr_t g_mgr;
 extern uintptr_t g_fpVt;
