@@ -1,0 +1,8 @@
+LIBRARY version
+EXPORTS
+    GetFileVersionInfoA     = MyGetFileVersionInfoA
+    GetFileVersionInfoSizeA = MyGetFileVersionInfoSizeA
+    VerQueryValueA          = MyVerQueryValueA
+    GetFileVersionInfoW     = MyGetFileVersionInfoW
+    GetFileVersionInfoSizeW = MyGetFileVersionInfoSizeW
+    VerQueryValueW          = MyVerQueryValueW
