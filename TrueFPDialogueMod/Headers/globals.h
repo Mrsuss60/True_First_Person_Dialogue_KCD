@@ -82,8 +82,10 @@ extern volatile LONG g_ratioToggleSeq;
 
 extern volatile float g_fovOffsetDeg;
 extern volatile float g_fovStepDeg;
+extern volatile float g_fovBlendTime;
 extern volatile LONG g_fovSeq;
 extern const float FOV_STEP_DEG_DEFAULT;
+extern const float FOV_BLEND_DEFAULT;
 extern const float FOV_LIMIT_DEG;
 
 extern volatile LONG g_fovTickCalls;

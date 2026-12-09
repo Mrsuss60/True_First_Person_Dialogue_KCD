@@ -766,8 +766,10 @@ volatile LONG g_ratioToggleSeq = 0;
 
 volatile float g_fovOffsetDeg = 0.0f;
 volatile float g_fovStepDeg = 2.0f;
+volatile float g_fovBlendTime = 0.10f;
 volatile LONG g_fovSeq = 0;
 extern const float FOV_STEP_DEG_DEFAULT = 2.0f;
+extern const float FOV_BLEND_DEFAULT = 0.10f;
 extern const float FOV_LIMIT_DEG = 40.0f;
 
 bool readable(DWORD p)

@@ -25,6 +25,11 @@ static bool key_down(int vk)
     return vk > 0 && vk < 256 && (GetAsyncKeyState(vk) & 0x8000) != 0;
 }
 
+// Same hold behavior as the original freelook build: one step on the key edge,
+// then repeat after 120 ms and every 25 ms while held.
+static const DWORD FOV_REPEAT_DELAY_MS = 120;
+static const DWORD FOV_REPEAT_RATE_MS = 25;
+
 DWORD WINAPI worker(LPVOID)
 {
     uintptr_t base = 0;
@@ -45,7 +50,7 @@ DWORD WINAPI worker(LPVOID)
     if (g_resolve.fovTick)  install_fov_tick_hook();
 
     LoadConfig();
-    logf_("dialogue FOV offset loaded %.4f deg\n", (float)g_fovOffsetDeg);
+    logf_("dialogue FOV offset loaded %.0f deg\n", (float)g_fovOffsetDeg);
 
     uintptr_t lastInner = 0;
     unsigned int lastState = 0;
@@ -54,6 +59,8 @@ DWORD WINAPI worker(LPVOID)
     bool lastFovActive = false;
     bool wasDlgActive = false;
     bool keyLast[256] = {};
+    int prevFovDir = 0;
+    DWORD fovRepeatAt = 0;
     ULONGLONG lastToggleMs = 0;
     int configCheckCounter = 0;
 
@@ -175,29 +182,38 @@ DWORD WINAPI worker(LPVOID)
             bool resetDown = key_down(Config::ResetFovKey);
             bool toggleDown = key_down(Config::ToggleLetterBoxKey);
 
+            int fovDir = 0;
             if (fovActive) {
-                auto applyFovStep = [&](float delta) {
-                    float nextValue = (float)g_fovOffsetDeg + delta;
-                    if (nextValue > FOV_LIMIT_DEG) nextValue = FOV_LIMIT_DEG;
-                    if (nextValue < -FOV_LIMIT_DEG) nextValue = -FOV_LIMIT_DEG;
-                    if (nextValue != (float)g_fovOffsetDeg) {
-                        g_fovOffsetDeg = nextValue;
-                        InterlockedIncrement(&g_fovSeq);
-                        SaveConfig();
-                        logf_("dialogue FOV offset saved %.4f deg (step %.4f)\n", (float)g_fovOffsetDeg, (float)g_fovStepDeg);
-                    }
-                };
+                fovDir = incDown ? 1 : (decDown ? -1 : 0);
+                DWORD nowKey = GetTickCount();
+                float nextValue = (float)g_fovOffsetDeg;
+                if (fovDir != prevFovDir) {
+                    nextValue += (float)fovDir * (float)g_fovStepDeg;
+                    fovRepeatAt = nowKey + FOV_REPEAT_DELAY_MS;
+                    prevFovDir = fovDir;
+                } else if (fovDir && nowKey >= fovRepeatAt) {
+                    nextValue += (float)fovDir * (float)g_fovStepDeg;
+                    fovRepeatAt = nowKey + FOV_REPEAT_RATE_MS;
+                }
+                if (nextValue > FOV_LIMIT_DEG) nextValue = FOV_LIMIT_DEG;
+                if (nextValue < -FOV_LIMIT_DEG) nextValue = -FOV_LIMIT_DEG;
+                if (nextValue != (float)g_fovOffsetDeg) {
+                    g_fovOffsetDeg = nextValue;
+                    InterlockedIncrement(&g_fovSeq);
+                    SaveConfig();
+                    logf_("dialogue FOV offset saved %.0f deg (step %.0f)\n",
+                          (float)g_fovOffsetDeg, (float)g_fovStepDeg);
+                }
 
-                if (incDown && !keyLast[Config::IncreaseFovKey])
-                    applyFovStep((float)g_fovStepDeg);
-                if (decDown && !keyLast[Config::DecreaseFovKey])
-                    applyFovStep(-(float)g_fovStepDeg);
                 if (resetDown && !keyLast[Config::ResetFovKey]) {
                     g_fovOffsetDeg = 0.0f;
                     InterlockedIncrement(&g_fovSeq);
                     SaveConfig();
-                    logf_("dialogue FOV reset to 0.0 deg\n");
+                    logf_("dialogue FOV reset to 0 deg\n");
                 }
+            } else {
+                prevFovDir = 0;
+                fovRepeatAt = 0;
             }
 
             keyLast[Config::IncreaseFovKey] = incDown;

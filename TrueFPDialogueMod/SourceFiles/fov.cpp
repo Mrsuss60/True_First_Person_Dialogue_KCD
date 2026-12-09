@@ -4,19 +4,23 @@
 #include <windows.h>
 
 const char g_clFovName[] = "cl_fov";
+const char g_clFovBlendName[] = "cl_fovBlendTime";
 
 struct FovSessionState {
     bool active;
     float originalDeg;
+    bool blendHeld;
+    float originalBlend;
+    float appliedBlend;
     LONG appliedSeq;
 };
-static FovSessionState g_fovSession = { false, 0.0f, 0 };
+static FovSessionState g_fovSession = { false, 0.0f, false, 0.0f, 0.0f, 0 };
 volatile LONG g_fovTickCalls = 0;
 volatile LONG g_fovGetCalls = 0;
 volatile LONG g_fovSetCalls = 0;
 volatile LONG g_fovRestoreCalls = 0;
 
-static bool fov_lookup_iface(uintptr_t &iface, uintptr_t &vt)
+static bool fov_lookup_iface(const char *name, uintptr_t &iface, uintptr_t &vt)
 {
     if (!g_addr.fovProvider) return false;
     uintptr_t provider = 0, pvt = 0, lookupPtr = 0;
@@ -32,13 +36,74 @@ static bool fov_lookup_iface(uintptr_t &iface, uintptr_t &vt)
     if (!lookupPtr) return false;
     typedef uintptr_t (*LookupFn)(uintptr_t, const char *);
     uintptr_t i = 0;
-    __try { i = ((LookupFn)lookupPtr)(provider, g_clFovName); }
+    __try { i = ((LookupFn)lookupPtr)(provider, name); }
     __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
     if (!i) return false;
     __try { vt = *(uintptr_t *)i; }
     __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
     iface = i;
     return vt != 0;
+}
+
+static bool fov_get_value(uintptr_t iface, uintptr_t vt, float &value)
+{
+    bool ok = false;
+    __try {
+        typedef float (*GetterFn)(uintptr_t);
+        GetterFn getter = (GetterFn)(*(uintptr_t *)(vt + 0x20));
+        value = getter(iface);
+        ok = true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        (void)0;
+    }
+    return ok;
+}
+
+static bool fov_set_value(uintptr_t iface, uintptr_t vt, float value)
+{
+    bool ok = false;
+    __try {
+        typedef void (*SetterFn)(uintptr_t, float);
+        SetterFn setter = (SetterFn)(*(uintptr_t *)(vt + 0x40));
+        setter(iface, value);
+        ok = true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        (void)0;
+    }
+    return ok;
+}
+
+// The game eases the camera toward cl_fov over cl_fovBlendTime, 1.0 s by
+// default.  That is what still glides for a second after the key is released.
+// Hold the blend shorter for the length of the dialogue so each step lands
+// quickly, then put the game's value back on exit.
+static void fov_hold_blend()
+{
+    float wanted = (float)g_fovBlendTime;
+    if (g_fovSession.blendHeld && g_fovSession.appliedBlend == wanted) return;
+
+    uintptr_t iface = 0, vt = 0;
+    if (!fov_lookup_iface(g_clFovBlendName, iface, vt)) return;
+
+    if (!g_fovSession.blendHeld) {
+        float original = 0.0f;
+        if (!fov_get_value(iface, vt, original)) return;
+        g_fovSession.originalBlend = original;
+        g_fovSession.blendHeld = true;
+        logf_("dialogue FOV blend %.3f s -> %.3f s\n", original, wanted);
+    }
+    if (fov_set_value(iface, vt, wanted))
+        g_fovSession.appliedBlend = wanted;
+}
+
+static void fov_restore_blend()
+{
+    if (!g_fovSession.blendHeld) return;
+    uintptr_t iface = 0, vt = 0;
+    if (fov_lookup_iface(g_clFovBlendName, iface, vt))
+        fov_set_value(iface, vt, g_fovSession.originalBlend);
+    logf_("dialogue FOV blend restored %.3f s\n", g_fovSession.originalBlend);
+    g_fovSession.blendHeld = false;
 }
 
 // The game only calls the shared UI setter when its own bar state changes, so
@@ -95,52 +160,37 @@ extern "C" __declspec(noinline) void pov_fov_tick()
 
     if (!gate) {
         if (g_fovSession.active) {
-            if (fov_lookup_iface(iface, vt)) {
-                __try {
-                    typedef void (*SetterFn)(uintptr_t, float);
-                    SetterFn setter = (SetterFn)(*(uintptr_t *)(vt + 0x40));
-                    setter(iface, g_fovSession.originalDeg);
-                    InterlockedIncrement(&g_fovRestoreCalls);
-                } __except (EXCEPTION_EXECUTE_HANDLER) {
-                }
+            if (fov_lookup_iface(g_clFovName, iface, vt) &&
+                fov_set_value(iface, vt, g_fovSession.originalDeg)) {
+                InterlockedIncrement(&g_fovRestoreCalls);
             }
+            fov_restore_blend();
             g_fovSession.active = false;
             g_fovSession.appliedSeq = InterlockedCompareExchange(&g_fovSeq, 0, 0);
         }
         return;
     }
 
-    if (!fov_lookup_iface(iface, vt)) return;
+    if (!fov_lookup_iface(g_clFovName, iface, vt)) return;
 
     if (!g_fovSession.active) {
         float original = 0.0f;
-        bool got = false;
-        __try {
-            typedef float (*GetterFn)(uintptr_t);
-            GetterFn getter = (GetterFn)(*(uintptr_t *)(vt + 0x20));
-            original = getter(iface);
-            got = true;
-        } __except (EXCEPTION_EXECUTE_HANDLER) {
-        }
-        if (!got) return;
+        if (!fov_get_value(iface, vt, original)) return;
         g_fovSession.originalDeg = original;
         g_fovSession.active = true;
         g_fovSession.appliedSeq = -1;
         InterlockedIncrement(&g_fovGetCalls);
-        logf_("global cl_fov session original=%.4f offset=%.4f\n",
+        logf_("global cl_fov session original=%.2f offset=%.0f\n",
               original, g_fovOffsetDeg);
     }
 
     LONG seq = InterlockedCompareExchange(&g_fovSeq, 0, 0);
     if (seq != g_fovSession.appliedSeq) {
+        fov_hold_blend();
         float target = g_fovSession.originalDeg + g_fovOffsetDeg;
-        __try {
-            typedef void (*SetterFn)(uintptr_t, float);
-            SetterFn setter = (SetterFn)(*(uintptr_t *)(vt + 0x40));
-            setter(iface, target);
+        if (fov_set_value(iface, vt, target)) {
             g_fovSession.appliedSeq = seq;
             InterlockedIncrement(&g_fovSetCalls);
-        } __except (EXCEPTION_EXECUTE_HANDLER) {
         }
     }
 }

@@ -3,7 +3,9 @@
 #include "globals.h"
 #include <windows.h>
 #include <fstream>
+#include <iomanip>
 #include <string>
+#include <cmath>
 #include <sys/stat.h>
 #include <ctime>
 
@@ -52,15 +54,24 @@ static bool FileExists(const std::string &path)
 
 static float ClampFov(float v)
 {
-    if (v < -FOV_LIMIT_DEG) return -FOV_LIMIT_DEG;
-    if (v > FOV_LIMIT_DEG) return FOV_LIMIT_DEG;
-    return v;
+    long deg = std::lround((double)v);
+    if (deg < (long)-FOV_LIMIT_DEG) deg = (long)-FOV_LIMIT_DEG;
+    if (deg > (long)FOV_LIMIT_DEG) deg = (long)FOV_LIMIT_DEG;
+    return (float)deg;
 }
 
 static float ClampStep(float v)
 {
-    if (v < 0.1f) return 0.1f;
-    if (v > FOV_LIMIT_DEG) return FOV_LIMIT_DEG;
+    long deg = std::lround((double)v);
+    if (deg < 1) deg = 1;
+    if (deg > 3) deg = 3;
+    return (float)deg;
+}
+
+static float ClampBlend(float v)
+{
+    if (v < 0.05f) return 0.05f;
+    if (v > 1.0f) return 1.0f;
     return v;
 }
 
@@ -104,10 +115,14 @@ void SaveConfig()
     if (!f.is_open()) return;
 
     f << "[Settings]\n";
-    f << "; Dialogue FOV offset in degrees. Range -40 to 40.\n";
-    f << "dialogue_fov_deg=" << (float)g_fovOffsetDeg << "\n";
-    f << "; How much FOV changes per hotkey press. Range 0.1 to 40.\n";
-    f << "fov_step_deg=" << (float)g_fovStepDeg << "\n";
+    f << "; Dialogue FOV offset in whole degrees. Range -40 to 40.\n";
+    f << "dialogue_fov_deg=" << std::lround((double)(float)g_fovOffsetDeg) << "\n";
+    f << "; Whole degrees per FOV step. Holding repeats after 120 ms, then every 25 ms. Range 1 to 3.\n";
+    f << "fov_step_deg=" << std::lround((double)(float)g_fovStepDeg) << "\n";
+    f << std::fixed << std::setprecision(2);
+    f << "; Seconds the game spends blending to the new FOV. Lower is snappier. Range 0.05 to 1.00.\n";
+    f << "fov_blend_time=" << (float)g_fovBlendTime << "\n";
+    f << std::defaultfloat << std::setprecision(6);
     f << "; 1 = no black bars during ordinary NPC dialogue, 0 = show black bars.\n";
     f << "no_letter_box=" << (g_noLetterBox ? 1 : 0) << "\n\n";
 
@@ -237,11 +252,12 @@ void LoadConfig()
     if (!f.is_open()) {
         g_fovOffsetDeg = LoadLegacyFov();
         g_fovStepDeg = FOV_STEP_DEG_DEFAULT;
+        g_fovBlendTime = FOV_BLEND_DEFAULT;
         g_noLetterBox = 1;
         InterlockedIncrement(&g_fovSeq);
         SaveConfig();
-        logf_("configuration created TrueFP_Dialogue\\TrueFP_Dialogue.ini fov=%.4f step=%.4f no_letter_box=1\n",
-              (float)g_fovOffsetDeg, (float)g_fovStepDeg);
+        logf_("configuration created TrueFP_Dialogue\\TrueFP_Dialogue.ini fov=%.0f step=%.0f blend=%.2f no_letter_box=1\n",
+              (float)g_fovOffsetDeg, (float)g_fovStepDeg, (float)g_fovBlendTime);
         return;
     }
 
@@ -264,6 +280,9 @@ void LoadConfig()
             }
             else if (key == "fov_step_deg" || key == "step") {
                 g_fovStepDeg = ClampStep(std::stof(val));
+            }
+            else if (key == "fov_blend_time") {
+                g_fovBlendTime = ClampBlend(std::stof(val));
             }
             else if (key == "no_letter_box") {
                 g_noLetterBox = (val == "1" || val == "true" || val == "True") ? 1 : 0;
@@ -292,8 +311,9 @@ void LoadConfig()
     struct stat fileStat;
     if (stat(path.c_str(), &fileStat) == 0) g_lastConfigModTime = fileStat.st_mtime;
 
-    logf_("configuration loaded fov=%.4f step=%.4f no_letter_box=%u inc=0x%X dec=0x%X reset=0x%X toggle=0x%X\n",
-          (float)g_fovOffsetDeg, (float)g_fovStepDeg, (unsigned)g_noLetterBox,
+    logf_("configuration loaded fov=%.0f step=%.0f blend=%.2f no_letter_box=%u inc=0x%X dec=0x%X reset=0x%X toggle=0x%X\n",
+          (float)g_fovOffsetDeg, (float)g_fovStepDeg, (float)g_fovBlendTime,
+          (unsigned)g_noLetterBox,
           Config::IncreaseFovKey, Config::DecreaseFovKey,
           Config::ResetFovKey, Config::ToggleLetterBoxKey);
 }
