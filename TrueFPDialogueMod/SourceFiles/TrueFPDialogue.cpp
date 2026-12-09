@@ -61,6 +61,7 @@ DWORD WINAPI worker(LPVOID)
     bool keyLast[256] = {};
     int prevFovDir = 0;
     DWORD fovRepeatAt = 0;
+    bool fovStepChanged = false;
     ULONGLONG lastToggleMs = 0;
     int configCheckCounter = 0;
 
@@ -168,7 +169,7 @@ DWORD WINAPI worker(LPVOID)
             bool blurActive = dlgActive && precheck;
 
             unsigned char suppress = blurActive ? 1 : 0;
-            if (g_dofSuppressed != suppress || suppress) {
+            if (g_dofSuppressed != suppress) {
                 g_dofSuppressed = suppress;
                 if (InterlockedIncrement(&g_dofLogs) <= 40)
                     logf_("dialogue DoF suppress=%u inner=0x%p flag=%u state=%u active=%u\n",
@@ -185,6 +186,7 @@ DWORD WINAPI worker(LPVOID)
             int fovDir = 0;
             if (fovActive) {
                 fovDir = incDown ? 1 : (decDown ? -1 : 0);
+                bool fovReleased = (fovDir == 0 && prevFovDir != 0);
                 DWORD nowKey = GetTickCount();
                 float nextValue = (float)g_fovOffsetDeg;
                 if (fovDir != prevFovDir) {
@@ -201,17 +203,28 @@ DWORD WINAPI worker(LPVOID)
                     g_fovOffsetDeg = nextValue;
                     InterlockedIncrement(&g_fovSeq);
                     SaveConfig();
+                    fovStepChanged = true;
+                }
+
+                if (fovReleased && fovStepChanged) {
                     logf_("dialogue FOV offset saved %.0f deg (step %.0f)\n",
                           (float)g_fovOffsetDeg, (float)g_fovStepDeg);
+                    fovStepChanged = false;
                 }
 
                 if (resetDown && !keyLast[Config::ResetFovKey]) {
                     g_fovOffsetDeg = 0.0f;
                     InterlockedIncrement(&g_fovSeq);
                     SaveConfig();
+                    fovStepChanged = false;
                     logf_("dialogue FOV reset to 0 deg\n");
                 }
             } else {
+                if (prevFovDir != 0 && fovStepChanged) {
+                    logf_("dialogue FOV offset saved %.0f deg (step %.0f)\n",
+                          (float)g_fovOffsetDeg, (float)g_fovStepDeg);
+                    fovStepChanged = false;
+                }
                 prevFovDir = 0;
                 fovRepeatAt = 0;
             }
