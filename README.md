@@ -1,4 +1,4 @@
-# True First Person Dialogue for Kingdom Come: Deliverance
+<img width="1826" height="444" alt="Kingdom Comenshot 2026 12 09 - 19 07 17 21 (1)" src="https://github.com/user-attachments/assets/5ae8f126-8bd6-4d18-9c5c-6d0c2fd2abdf" />
 
 Keeps the camera in first person during NPC dialogue, with a small set of dialogue-only camera controls. This is for the original KCD (2018), not KCD2.
 
